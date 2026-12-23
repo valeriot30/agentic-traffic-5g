@@ -3,6 +3,10 @@
 Code for the paper *"Are You an Agent? MAC-Layer Detection of LLM-Agent Traffic with O-RAN dApps"*
 (V. Triolo, E. Paolini, L. Valcarenghi, Scuola Superiore Sant'Anna).
 
+<p align="center">
+  <img src="docs/agent_detection_scene.svg" alt="A dApp at the gNB detects LLM-agent traffic from MAC-layer activity" width="420">
+</p>
+
 We detect LLM-agent traffic inside the RAN from MAC-layer metadata only. A custom E3 service model in
 OpenAirInterface streams one record per MAC PDU to an O-RAN dApp, which classifies each UE as agent or
 non-agent in real time.
