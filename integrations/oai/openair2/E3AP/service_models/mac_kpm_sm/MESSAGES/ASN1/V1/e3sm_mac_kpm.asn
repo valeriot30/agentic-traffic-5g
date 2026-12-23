@@ -1,0 +1,80 @@
+-- MAC-KPM Service Model ASN.1 Definitions
+--
+-- SPDX-License-Identifier: LicenseRef-CSSL-1.0
+--
+-- MAC-layer SM at RAN Function ID 3. Telemetry-only: one record per MAC PDU
+-- the gNB sends (DL) or decodes (UL), batched into one indication per period.
+-- Records carry sizes, timing and MAC CE metadata, never the PDU bytes.
+--
+-- Field-for-field equivalent to the JSON payload of mac_kpm_enc.c and to
+-- MESSAGES/PROTO/V1/e3sm_mac_kpm.proto.
+--
+-- Usage with E3 Protocol:
+-- - MACKPM-Indication is encoded into E3-IndicationMessage.protocolData.
+-- - MACKPM-RanFunctionData is the ranFunctionData of the E3-SetupResponse.
+
+MAC-KPM-SM DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+-- ============================================================================
+-- One MAC PDU
+-- ============================================================================
+--
+-- timestamp is CLOCK_REALTIME in ns when the MAC handled the PDU, unconstrained
+-- so asn1c maps it to a NativeInteger like L1KPM-Indication.timestamp.
+--
+-- lcidMaskLow/High: bit n set = a subPDU with LCID n (Low: LCIDs 0..31, High:
+-- LCIDs 32..63, bit 31 of High = padding). Two 32-bit fields instead of a
+-- BIT STRING keep the codec on NativeInteger only.
+--
+-- payload is the number of bytes before the padding subheader; sduBytes the
+-- MAC SDU bytes on LCIDs 1..32 (SRBs and DRBs).
+--
+-- bsrBytes / phr are UL only: the buffer size of the BSR MAC CE (38.321
+-- Tables 6.1.3.1-1/-2, summed over the reported LCGs) and the PH field of a
+-- single-entry PHR.
+
+MACKPM-PduRecord ::= SEQUENCE {
+    timestamp           INTEGER,
+    rnti                INTEGER (0..65535),
+    sfn                 INTEGER (0..1023),
+    slot                INTEGER (0..319),
+    direction           INTEGER (0..1),                     -- 0 = UL, 1 = DL
+    harqPid             INTEGER (0..255),                   -- 255 = no HARQ process (e.g. Msg3)
+    harqRound           INTEGER (0..255),                   -- 0 = new transmission
+    tbs                 INTEGER (0..4294967295),
+    payload             INTEGER (0..4294967295),
+    sduBytes            INTEGER (0..4294967295),
+    lcidMaskLow         INTEGER (0..4294967295),
+    lcidMaskHigh        INTEGER (0..4294967295),
+    bsrType             INTEGER (0..4) OPTIONAL,            -- 1 short, 2 short truncated, 3 long, 4 long truncated
+    bsrBytes            INTEGER (0..4294967295) OPTIONAL,
+    phr                 INTEGER (0..63) OPTIONAL,
+    parseError          BOOLEAN DEFAULT FALSE                -- unknown subheader: payload/masks cover the parsed part
+}
+
+-- ============================================================================
+-- Top-level indication payload (E3-IndicationMessage.protocolData)
+-- ============================================================================
+--
+-- droppedTotal counts records lost so far because the tap ring was full, so a
+-- dApp can tell a quiet cell from lost telemetry.
+
+MACKPM-Indication ::= SEQUENCE {
+    batchSeq            INTEGER (0..4294967295),
+    droppedTotal        INTEGER (0..4294967295),
+    records             SEQUENCE (SIZE (0..maxRecords)) OF MACKPM-PduRecord
+}
+
+-- ============================================================================
+-- RAN function descriptor (advertised in E3-SetupResponse.ranFunctionList)
+-- ============================================================================
+
+MACKPM-RanFunctionData ::= SEQUENCE {
+    name                OCTET STRING (SIZE (1..32)),
+    version             INTEGER (0..65535),
+    description         OCTET STRING (SIZE (1..128))
+}
+
+maxRecords              INTEGER ::= 1024                    -- records per indication
+
+END

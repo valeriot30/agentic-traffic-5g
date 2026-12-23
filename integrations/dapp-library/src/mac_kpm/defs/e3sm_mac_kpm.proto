@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: LicenseRef-CSSL-1.0
+
+// MAC-KPM Service Model — Protocol Buffers definitions (proto2).
+//
+// Wire-compatible protobuf mirror of ASN1/V1/e3sm_mac_kpm.asn. Field numbers and
+// types are the interop contract shared with the gNB's protobuf-c encoder
+// (openair2/E3AP/service_models/mac_kpm_sm). proto2 for explicit presence and
+// protobuf-c 1.4.x compatibility.
+
+syntax = "proto2";
+
+package e3sm.mackpm.v1;
+
+message MACKPMPduRecord {
+  optional int64 timestamp = 1;
+  optional uint32 rnti = 2;
+  optional uint32 sfn = 3;
+  optional uint32 slot = 4;
+  optional uint32 direction = 5;
+  optional uint32 harq_pid = 6;
+  optional uint32 harq_round = 7;
+  optional uint32 tbs = 8;
+  optional uint32 payload = 9;
+  optional uint32 sdu_bytes = 10;
+  optional uint32 lcid_mask_low = 11;
+  optional uint32 lcid_mask_high = 12;
+  optional uint32 bsr_type = 13;
+  optional uint32 bsr_bytes = 14;
+  optional uint32 phr = 15;
+  optional bool parse_error = 16;
+}
+
+message MACKPMIndication {
+  optional uint32 batch_seq = 1;
+  optional uint32 dropped_total = 2;
+  repeated MACKPMPduRecord records = 3;
+}
+
+message MACKPMRanFunctionData {
+  optional bytes name = 1;
+  optional uint32 version = 2;
+  optional bytes description = 3;
+}

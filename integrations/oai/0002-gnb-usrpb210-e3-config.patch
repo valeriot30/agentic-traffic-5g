@@ -1,0 +1,13 @@
+diff --git a/targets/PROJECTS/GENERIC-NR-5GC/CONF/gnb.sa.band78.fr1.106PRB.usrpb210.conf b/targets/PROJECTS/GENERIC-NR-5GC/CONF/gnb.sa.band78.fr1.106PRB.usrpb210.conf
+index 0f8d688480..c804e801d0 100644
+--- a/targets/PROJECTS/GENERIC-NR-5GC/CONF/gnb.sa.band78.fr1.106PRB.usrpb210.conf
++++ b/targets/PROJECTS/GENERIC-NR-5GC/CONF/gnb.sa.band78.fr1.106PRB.usrpb210.conf
+@@ -261,3 +261,8 @@ vrtsim :
+   cirdb_ds_ns = 10.0;                 # RMS delay spread in ns (10, 30)
+   cirdb_speed_mps = 1.5;              # UE speed in m/s (1.5, 30)
+ };
++
++E3Configuration : {
++    link = "zmq";
++    transport = "ipc";
++};

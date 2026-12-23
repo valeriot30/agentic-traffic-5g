@@ -1,0 +1,554 @@
+diff --git a/examples/mac_kpm_recorder.py b/examples/mac_kpm_recorder.py
+new file mode 100644
+index 0000000..617c143
+--- /dev/null
++++ b/examples/mac_kpm_recorder.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++"""
++Record the gNB's MAC PDUs through the MAC-KPM service model (RAN function 3) and,
++in deploy mode, detect LLM-agent traffic on them.
++
++The gNB must be built with E3 (MAC-KPM SM included) and its E3Configuration
++link/transport/encoding must match the options below.
++
++Modes:
++    dataset  record every PDU record to <out>/mac_kpm.csv (the default)
++    deploy   also score the last --window of every RNTI every --stride seconds with a
++             detector exported by agent_gaia/export_detector.py (--model), decisions
++             to <out>/decisions.csv; --no-record keeps only the decisions
++
++Usage:
++    python examples/mac_kpm_recorder.py --out /tmp/mac_run1
++    python examples/mac_kpm_recorder.py --out /tmp/mac_run1 --timed 60 --period-us 1000
++    python examples/mac_kpm_recorder.py --mode deploy --model ../agent_gaia/models/xgb_mac_30 --out /tmp/mac_run1
++"""
++
++import argparse
++import os
++import sys
++import threading
++import time
++from pathlib import Path
++
++# mac_kpm is not part of the installed package yet: import it from src/
++sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
++
++from mac_kpm import MacKpmDApp  # noqa: E402
++
++
++def make_detector(args):
++    """agent_gaia's OnlineDetector (mac_kpm_detector.py, which needs traffic_ml.py next to it)."""
++    agent_gaia = Path(args.agent_gaia).resolve()
++    if not (agent_gaia / "mac_kpm_detector.py").exists():
++        sys.exit(f"[ERROR] no mac_kpm_detector.py in {agent_gaia} (--agent-gaia)")
++    sys.path.insert(0, str(agent_gaia))
++    from mac_kpm_detector import Detector, OnlineDetector
++    det = Detector(args.model, threads=args.threads)
++    return OnlineDetector(det, out_csv=Path(args.out) / "decisions.csv")
++
++
++def main(args):
++    detector = make_detector(args) if args.mode == "deploy" else None
++    dapp = MacKpmDApp(out_dir=args.out, link=args.link, transport=args.transport, encoding_method=args.encoding,
++                      record=not args.no_record, detector=detector, stride_s=args.stride)
++
++    # ---- E3 Setup -------------------------------------------------------- #
++    ok, setup_response = dapp.setup_connection()
++    if not ok:
++        raise RuntimeError("[ERROR] RAN refused Setup or a connection error happened")
++    functions = {rf["ranFunctionIdentifier"]: rf for rf in setup_response["ranFunctionList"]}
++    rf = functions.get(MacKpmDApp.RAN_FUNCTION_ID)
++    if rf is None:
++        dapp.stop()
++        sys.exit(f"[ERROR] the gNB does not offer RAN function {MacKpmDApp.RAN_FUNCTION_ID} (MAC-KPM SM); "
++                 f"available: {sorted(functions)}")
++    print(f"[INFO] MAC-KPM SM: {dapp.decode_ran_function_data(rf.get('ranFunctionData'))}")
++
++    # ---- Subscription ---------------------------------------------------- #
++    dapp.send_subscription_request(periodicity=args.period_us or None)
++    if not dapp.e3_interface.wait_for_subscription_result(MacKpmDApp.RAN_FUNCTION_ID, timeout=5.0):
++        dapp.stop()
++        sys.exit("[FATAL] the gNB did not accept the MAC-KPM subscription")
++    if not args.no_record:
++        print(f"[INFO] recording to {dapp.csv_path}", flush=True)
++    if detector is not None:
++        detector.started_at = time.time()   # first window: the one that starts when the records do
++        m = detector.det.meta
++        print(f"[INFO] deploying {m['model']} ({m['kind']}, {m['window_s']} s windows, threshold "
++              f"{m['threshold']:.4f}) every {args.stride:g} s, decisions to {dapp.decisions_path}", flush=True)
++
++    # ---- Optional timer -------------------------------------------------- #
++    if args.timed:
++        threading.Thread(target=lambda: (time.sleep(args.timed), dapp.stop_event.set()), daemon=True).start()
++
++    # ---- Main loop ------------------------------------------------------- #
++    dapp.control_loop()
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument("--out", required=True, help="output directory (mac_kpm.csv, mac_kpm.json, decisions.csv)")
++    parser.add_argument("--mode", default="dataset", choices=["dataset", "deploy"])
++    parser.add_argument("--model", help="deploy: detector bundle (agent_gaia/export_detector.py --out)")
++    parser.add_argument("--agent-gaia", default=os.environ.get(
++        "AGENT_GAIA", str(Path(__file__).resolve().parent.parent.parent / "agent_gaia")),
++        help="deploy: directory with mac_kpm_detector.py and traffic_ml.py (default: $AGENT_GAIA, ../agent_gaia)")
++    parser.add_argument("--stride", type=float, default=1.0, help="deploy: one decision per RNTI every S seconds")
++    parser.add_argument("--threads", type=int, default=1, help="deploy: CPU threads of the model")
++    parser.add_argument("--no-record", action="store_true", help="deploy: do not write mac_kpm.csv")
++    parser.add_argument("--link", default="zmq", choices=["zmq", "posix"])
++    parser.add_argument("--transport", default="ipc", choices=["ipc", "tcp", "sctp"])
++    parser.add_argument("--encoding", default="asn1", choices=["asn1", "json", "protobuf"],
++                        help="must match E3Configuration.encoding of the gNB")
++    # E3AP's E3-SubscriptionRequest limits periodicity to INTEGER (0..1000), in microseconds
++    parser.add_argument("--period-us", type=int, default=1000, choices=range(0, 1001), metavar="0..1000",
++                        help="one indication every N microseconds, at most 1000 (0 = one per drain of the gNB ring)")
++    parser.add_argument("--timed", type=int, default=0, help="stop after N seconds (0 = until Ctrl-C)")
++    args = parser.parse_args()
++    if args.mode == "deploy" and not args.model:
++        parser.error("--mode deploy needs --model")
++    if args.no_record and args.mode != "deploy":
++        parser.error("--no-record only in deploy mode")
++    main(args)
+diff --git a/src/mac_kpm/__init__.py b/src/mac_kpm/__init__.py
+new file mode 100644
+index 0000000..595f8b5
+--- /dev/null
++++ b/src/mac_kpm/__init__.py
+@@ -0,0 +1,3 @@
++from .mac_kpm_dapp import CSV_COLUMNS, MacKpmDApp
++
++__all__ = ["CSV_COLUMNS", "MacKpmDApp"]
+diff --git a/src/mac_kpm/defs/__init__.py b/src/mac_kpm/defs/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/src/mac_kpm/defs/e3sm_mac_kpm.asn b/src/mac_kpm/defs/e3sm_mac_kpm.asn
+new file mode 100644
+index 0000000..cb7eee0
+--- /dev/null
++++ b/src/mac_kpm/defs/e3sm_mac_kpm.asn
+@@ -0,0 +1,80 @@
++-- MAC-KPM Service Model ASN.1 Definitions
++--
++-- SPDX-License-Identifier: LicenseRef-CSSL-1.0
++--
++-- MAC-layer SM at RAN Function ID 3. Telemetry-only: one record per MAC PDU
++-- the gNB sends (DL) or decodes (UL), batched into one indication per period.
++-- Records carry sizes, timing and MAC CE metadata, never the PDU bytes.
++--
++-- Field-for-field equivalent to the JSON payload of mac_kpm_enc.c and to
++-- MESSAGES/PROTO/V1/e3sm_mac_kpm.proto.
++--
++-- Usage with E3 Protocol:
++-- - MACKPM-Indication is encoded into E3-IndicationMessage.protocolData.
++-- - MACKPM-RanFunctionData is the ranFunctionData of the E3-SetupResponse.
++
++MAC-KPM-SM DEFINITIONS AUTOMATIC TAGS ::= BEGIN
++
++-- ============================================================================
++-- One MAC PDU
++-- ============================================================================
++--
++-- timestamp is CLOCK_REALTIME in ns when the MAC handled the PDU, unconstrained
++-- so asn1c maps it to a NativeInteger like L1KPM-Indication.timestamp.
++--
++-- lcidMaskLow/High: bit n set = a subPDU with LCID n (Low: LCIDs 0..31, High:
++-- LCIDs 32..63, bit 31 of High = padding). Two 32-bit fields instead of a
++-- BIT STRING keep the codec on NativeInteger only.
++--
++-- payload is the number of bytes before the padding subheader; sduBytes the
++-- MAC SDU bytes on LCIDs 1..32 (SRBs and DRBs).
++--
++-- bsrBytes / phr are UL only: the buffer size of the BSR MAC CE (38.321
++-- Tables 6.1.3.1-1/-2, summed over the reported LCGs) and the PH field of a
++-- single-entry PHR.
++
++MACKPM-PduRecord ::= SEQUENCE {
++    timestamp           INTEGER,
++    rnti                INTEGER (0..65535),
++    sfn                 INTEGER (0..1023),
++    slot                INTEGER (0..319),
++    direction           INTEGER (0..1),                     -- 0 = UL, 1 = DL
++    harqPid             INTEGER (0..255),                   -- 255 = no HARQ process (e.g. Msg3)
++    harqRound           INTEGER (0..255),                   -- 0 = new transmission
++    tbs                 INTEGER (0..4294967295),
++    payload             INTEGER (0..4294967295),
++    sduBytes            INTEGER (0..4294967295),
++    lcidMaskLow         INTEGER (0..4294967295),
++    lcidMaskHigh        INTEGER (0..4294967295),
++    bsrType             INTEGER (0..4) OPTIONAL,            -- 1 short, 2 short truncated, 3 long, 4 long truncated
++    bsrBytes            INTEGER (0..4294967295) OPTIONAL,
++    phr                 INTEGER (0..63) OPTIONAL,
++    parseError          BOOLEAN DEFAULT FALSE                -- unknown subheader: payload/masks cover the parsed part
++}
++
++-- ============================================================================
++-- Top-level indication payload (E3-IndicationMessage.protocolData)
++-- ============================================================================
++--
++-- droppedTotal counts records lost so far because the tap ring was full, so a
++-- dApp can tell a quiet cell from lost telemetry.
++
++MACKPM-Indication ::= SEQUENCE {
++    batchSeq            INTEGER (0..4294967295),
++    droppedTotal        INTEGER (0..4294967295),
++    records             SEQUENCE (SIZE (0..maxRecords)) OF MACKPM-PduRecord
++}
++
++-- ============================================================================
++-- RAN function descriptor (advertised in E3-SetupResponse.ranFunctionList)
++-- ============================================================================
++
++MACKPM-RanFunctionData ::= SEQUENCE {
++    name                OCTET STRING (SIZE (1..32)),
++    version             INTEGER (0..65535),
++    description         OCTET STRING (SIZE (1..128))
++}
++
++maxRecords              INTEGER ::= 1024                    -- records per indication
++
++END
+diff --git a/src/mac_kpm/defs/e3sm_mac_kpm.proto b/src/mac_kpm/defs/e3sm_mac_kpm.proto
+new file mode 100644
+index 0000000..5d7f276
+--- /dev/null
++++ b/src/mac_kpm/defs/e3sm_mac_kpm.proto
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: LicenseRef-CSSL-1.0
++
++// MAC-KPM Service Model — Protocol Buffers definitions (proto2).
++//
++// Wire-compatible protobuf mirror of ASN1/V1/e3sm_mac_kpm.asn. Field numbers and
++// types are the interop contract shared with the gNB's protobuf-c encoder
++// (openair2/E3AP/service_models/mac_kpm_sm). proto2 for explicit presence and
++// protobuf-c 1.4.x compatibility.
++
++syntax = "proto2";
++
++package e3sm.mackpm.v1;
++
++message MACKPMPduRecord {
++  optional int64 timestamp = 1;
++  optional uint32 rnti = 2;
++  optional uint32 sfn = 3;
++  optional uint32 slot = 4;
++  optional uint32 direction = 5;
++  optional uint32 harq_pid = 6;
++  optional uint32 harq_round = 7;
++  optional uint32 tbs = 8;
++  optional uint32 payload = 9;
++  optional uint32 sdu_bytes = 10;
++  optional uint32 lcid_mask_low = 11;
++  optional uint32 lcid_mask_high = 12;
++  optional uint32 bsr_type = 13;
++  optional uint32 bsr_bytes = 14;
++  optional uint32 phr = 15;
++  optional bool parse_error = 16;
++}
++
++message MACKPMIndication {
++  optional uint32 batch_seq = 1;
++  optional uint32 dropped_total = 2;
++  repeated MACKPMPduRecord records = 3;
++}
++
++message MACKPMRanFunctionData {
++  optional bytes name = 1;
++  optional uint32 version = 2;
++  optional bytes description = 3;
++}
+diff --git a/src/mac_kpm/defs/e3sm_mac_kpm_pb2.py b/src/mac_kpm/defs/e3sm_mac_kpm_pb2.py
+new file mode 100644
+index 0000000..f149843
+--- /dev/null
++++ b/src/mac_kpm/defs/e3sm_mac_kpm_pb2.py
+@@ -0,0 +1,30 @@
++# -*- coding: utf-8 -*-
++# Generated by the protocol buffer compiler.  DO NOT EDIT!
++# source: e3sm_mac_kpm.proto
++# Protobuf Python Version: 4.25.1
++"""Generated protocol buffer code."""
++from google.protobuf import descriptor as _descriptor
++from google.protobuf import descriptor_pool as _descriptor_pool
++from google.protobuf import symbol_database as _symbol_database
++from google.protobuf.internal import builder as _builder
++# @@protoc_insertion_point(imports)
++
++_sym_db = _symbol_database.Default()
++
++
++
++
++DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x65\x33sm_mac_kpm.proto\x12\x0e\x65\x33sm.mackpm.v1\"\xad\x02\n\x0fMACKPMPduRecord\x12\x11\n\ttimestamp\x18\x01 \x01(\x03\x12\x0c\n\x04rnti\x18\x02 \x01(\r\x12\x0b\n\x03sfn\x18\x03 \x01(\r\x12\x0c\n\x04slot\x18\x04 \x01(\r\x12\x11\n\tdirection\x18\x05 \x01(\r\x12\x10\n\x08harq_pid\x18\x06 \x01(\r\x12\x12\n\nharq_round\x18\x07 \x01(\r\x12\x0b\n\x03tbs\x18\x08 \x01(\r\x12\x0f\n\x07payload\x18\t \x01(\r\x12\x11\n\tsdu_bytes\x18\n \x01(\r\x12\x15\n\rlcid_mask_low\x18\x0b \x01(\r\x12\x16\n\x0elcid_mask_high\x18\x0c \x01(\r\x12\x10\n\x08\x62sr_type\x18\r \x01(\r\x12\x11\n\tbsr_bytes\x18\x0e \x01(\r\x12\x0b\n\x03phr\x18\x0f \x01(\r\x12\x13\n\x0bparse_error\x18\x10 \x01(\x08\"n\n\x10MACKPMIndication\x12\x11\n\tbatch_seq\x18\x01 \x01(\r\x12\x15\n\rdropped_total\x18\x02 \x01(\r\x12\x30\n\x07records\x18\x03 \x03(\x0b\x32\x1f.e3sm.mackpm.v1.MACKPMPduRecord\"K\n\x15MACKPMRanFunctionData\x12\x0c\n\x04name\x18\x01 \x01(\x0c\x12\x0f\n\x07version\x18\x02 \x01(\r\x12\x13\n\x0b\x64\x65scription\x18\x03 \x01(\x0c')
++
++_globals = globals()
++_builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
++_builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'e3sm_mac_kpm_pb2', _globals)
++if _descriptor._USE_C_DESCRIPTORS == False:
++  DESCRIPTOR._options = None
++  _globals['_MACKPMPDURECORD']._serialized_start=39
++  _globals['_MACKPMPDURECORD']._serialized_end=340
++  _globals['_MACKPMINDICATION']._serialized_start=342
++  _globals['_MACKPMINDICATION']._serialized_end=452
++  _globals['_MACKPMRANFUNCTIONDATA']._serialized_start=454
++  _globals['_MACKPMRANFUNCTIONDATA']._serialized_end=529
++# @@protoc_insertion_point(module_scope)
+diff --git a/src/mac_kpm/mac_kpm_dapp.py b/src/mac_kpm/mac_kpm_dapp.py
+new file mode 100644
+index 0000000..3eb86ed
+--- /dev/null
++++ b/src/mac_kpm/mac_kpm_dapp.py
+@@ -0,0 +1,241 @@
++#!/usr/bin/env python3
++"""dApp for the OAI MAC-KPM service model (RAN function 3): records every UL/DL MAC PDU and,
++in deploy mode, detects LLM-agent traffic on them.
++
++Each indication is a MACKPM-Indication (defs/e3sm_mac_kpm.asn, or the protobuf and
++JSON equivalents): a batch of PDU records with timing, RNTI, HARQ, TBS, payload,
++LCIDs, BSR and PHR.
++
++- record (dataset mode, and deploy mode unless record=False): the records are appended to
++  <out>/mac_kpm.csv as they arrive, with the column names of agent_gaia's gnb_mac.pcap cache
++  (mac_v2), so the two sources are interchangeable.
++- detector (deploy mode): an agent_gaia mac_kpm_detector.OnlineDetector. It gets the decoded
++  records of every indication; every stride_s the control loop scores the last window of every
++  RNTI and appends the decisions to <out>/decisions.csv.
++"""
++
++import csv
++import json
++import os
++import threading
++import time
++from collections import deque
++from pathlib import Path
++from typing import override
++
++import asn1tools
++
++from dapp.dapp import DApp
++from e3interface.e3_logging import dapp_logger
++
++DEFS = Path(__file__).resolve().parent / "defs"
++BSR_TYPES = {1: "short", 2: "short_trunc", 3: "long", 4: "long_trunc"}
++HARQ_NONE = 255
++PADDING_LCID = 63
++
++CSV_COLUMNS = ["t", "dir", "rnti", "sfn", "slot", "harq", "round", "tbs", "payload", "padding", "sdu_bytes",
++               "lcids", "bsr_type", "bsr_bytes", "phr", "parse_error", "batch_seq"]
++
++# camelCase (ASN.1) -> snake_case (protobuf/JSON) field names of MACKPM-PduRecord
++_ASN1_FIELDS = {"harqPid": "harq_pid", "harqRound": "harq_round", "sduBytes": "sdu_bytes",
++                "lcidMaskLow": "lcid_mask_low", "lcidMaskHigh": "lcid_mask_high", "bsrType": "bsr_type",
++                "bsrBytes": "bsr_bytes", "parseError": "parse_error"}
++
++
++def record_to_row(r: dict, batch_seq: int) -> dict:
++    """One decoded PDU record (snake_case keys) -> one CSV row."""
++    mask = (r.get("lcid_mask_high", 0) << 32) | r.get("lcid_mask_low", 0)
++    has_padding = mask >> PADDING_LCID & 1
++    harq = r.get("harq_pid", HARQ_NONE)
++    ts = r["timestamp"]
++    return {
++        "t": f"{ts // 1_000_000_000}.{ts % 1_000_000_000:09d}",  # exact ns, a float would round them
++        "dir": "DL" if r.get("direction", 0) else "UL",
++        "rnti": f"0x{r.get('rnti', 0):04x}",
++        "sfn": r.get("sfn", 0),
++        "slot": r.get("slot", 0),
++        "harq": "" if harq == HARQ_NONE else harq,
++        "round": r.get("harq_round", 0),
++        "tbs": r.get("tbs", 0),
++        "payload": r.get("payload", 0),
++        # as Wireshark counts it: padding bytes after the 1-byte padding subheader
++        "padding": r.get("tbs", 0) - r.get("payload", 0) - has_padding,
++        "sdu_bytes": r.get("sdu_bytes", 0),
++        "lcids": ",".join(f"0x{i:02x}" for i in range(64) if mask >> i & 1),
++        "bsr_type": BSR_TYPES.get(r.get("bsr_type"), ""),
++        "bsr_bytes": r.get("bsr_bytes", ""),
++        "phr": r.get("phr", ""),
++        "parse_error": int(bool(r.get("parse_error", False))),
++        "batch_seq": batch_seq,
++    }
++
++
++class MacKpmDApp(DApp):
++    DAPP_NAME = "MacKpmRecorder"
++    DAPP_VERSION = "1.0.0"
++    VENDOR = "agents-traffic"
++    E3AP_PROTOCOL_VERSION = "1.0.0"
++
++    RAN_FUNCTION_ID = 3
++    TELEMETRY_ID = [1]
++    CONTROL_ID = []
++
++    # deploy mode: decisions are taken on records up to this long ago, so that the indications
++    # of the last instants (period <= 1 ms, plus the gNB ring drain) have arrived
++    DEPLOY_LAG_S = 0.05
++
++    def __init__(self, out_dir, link: str = "zmq", transport: str = "ipc", encoding_method: str = "asn1",
++                 record: bool = True, detector=None, stride_s: float = 1.0, **kwargs):
++        super().__init__(dapp_name=self.DAPP_NAME, dapp_version=self.DAPP_VERSION, vendor=self.VENDOR,
++                         e3ap_protocol_version=self.E3AP_PROTOCOL_VERSION, link=link, transport=transport,
++                         encoding_method=encoding_method, **kwargs)
++        assert record or detector is not None, "nothing to do: record=False and no detector"
++        self._init_decoder()
++        self.out_dir = Path(out_dir)
++        self.out_dir.mkdir(parents=True, exist_ok=True)
++        self.csv_path = self.out_dir / "mac_kpm.csv"
++        self._file = self._writer = None
++        if record:
++            new_file = not self.csv_path.exists() or self.csv_path.stat().st_size == 0
++            self._file = self.csv_path.open("a", newline="")
++            self._writer = csv.DictWriter(self._file, CSV_COLUMNS)
++            if new_file:
++                self._writer.writeheader()
++        self.detector, self.stride_s = detector, stride_s
++        self.decisions_path = self.out_dir / "decisions.csv"
++        self._next_tick = time.time() + stride_s
++        self.decisions = self.agent_decisions = 0
++        self.latency_ms = deque(maxlen=100_000)
++        self._lock = threading.Lock()
++        self.records = self.batches = self.missed_batches = self.bad = self.ring_dropped = 0
++        self._last_seq = None
++        self._last_report = self._last_flush = time.time()
++        (self.out_dir / "mac_kpm.json").write_text(json.dumps({
++            "csv": self.csv_path.name if record else None, "columns": CSV_COLUMNS, "encoding": encoding_method,
++            "link": link, "transport": transport, "started": time.time(),
++            "mode": "deploy" if detector is not None else "dataset",
++            "detector": None if detector is None else {"bundle": str(detector.det.bundle), "stride_s": stride_s,
++                                                       "decisions": self.decisions_path.name, **detector.det.meta},
++        }, indent=1))
++
++    # ---- MAC-KPM SM decoding --------------------------------------------- #
++
++    def _init_decoder(self):
++        match self.encoding_method:
++            case "asn1":
++                self._asn1 = asn1tools.compile_files(str(DEFS / "e3sm_mac_kpm.asn"), codec="per")
++            case "protobuf":
++                from .defs import e3sm_mac_kpm_pb2
++                self._pb2 = e3sm_mac_kpm_pb2
++            case "json":
++                pass
++            case _:
++                raise ValueError(f"Unsupported encoding method: {self.encoding_method}")
++
++    def decode_indication(self, data: bytes) -> tuple[int, int, list[dict]]:
++        """protocolData -> (batch_seq, dropped_total, records with snake_case keys)."""
++        data = bytes(data)
++        if self.encoding_method == "asn1":
++            msg = self._asn1.decode("MACKPM-Indication", data)
++            records = [{_ASN1_FIELDS.get(k, k): v for k, v in r.items()} for r in msg["records"]]
++            return msg["batchSeq"], msg["droppedTotal"], records
++        if self.encoding_method == "protobuf":
++            msg = self._pb2.MACKPMIndication()
++            msg.ParseFromString(data)
++            records = [{f.name: v for f, v in r.ListFields()} for r in msg.records]
++            return msg.batch_seq, msg.dropped_total, records
++        msg = json.loads(data)
++        return msg["batch_seq"], msg["dropped_total"], msg["records"]
++
++    @override
++    def _decode_ran_function_data(self, data_bytes: bytes) -> dict | None:
++        if self.encoding_method == "asn1":
++            return self._asn1.decode("MACKPM-RanFunctionData", data_bytes)
++        if self.encoding_method == "protobuf":
++            msg = self._pb2.MACKPMRanFunctionData()
++            msg.ParseFromString(data_bytes)
++            return {f.name: v for f, v in msg.ListFields()}
++        return json.loads(data_bytes)
++
++    # ---- E3AP callbacks -------------------------------------------------- #
++
++    @override
++    def _handle_indication(self, dapp_identifier, ran_function_id, data):
++        if ran_function_id != self.RAN_FUNCTION_ID:
++            return
++        try:
++            seq, dropped, records = self.decode_indication(data)
++        except Exception:
++            self.bad += 1
++            dapp_logger.exception("[MAC-KPM] undecodable indication")
++            return
++        if self.detector is not None:
++            self.detector.add(records)          # its own lock: the control loop scores meanwhile
++        with self._lock:
++            if self._writer is not None:
++                if self._file.closed:
++                    return
++                self._writer.writerows(record_to_row(r, seq) for r in records)
++            self.records += len(records)
++            self.batches += 1
++            if self._last_seq is not None and seq > self._last_seq + 1:
++                self.missed_batches += seq - self._last_seq - 1
++            self._last_seq = seq
++            self.ring_dropped = dropped
++
++    @override
++    def _handle_xapp_control(self, dapp_identifier: int, data: bytes, sequence_id: int = 0):
++        pass  # telemetry-only SM
++
++    # ---- DApp lifecycle -------------------------------------------------- #
++
++    def stats(self) -> str:
++        s = (f"{self.records} PDU records in {self.batches} indications, missed indications "
++             f"{self.missed_batches}, gNB ring drops {self.ring_dropped}, undecodable {self.bad}")
++        if self.detector is not None and self.latency_ms:
++            lat = sorted(self.latency_ms)
++            s += (f"; {self.decisions} decisions, {self.agent_decisions} agent, latency median "
++                  f"{lat[len(lat) // 2]:.1f} ms, max {lat[-1]:.1f} ms")
++        return s
++
++    def _deploy_tick(self):
++        rows = self.detector.tick(time.time() - self.DEPLOY_LAG_S)
++        for r in rows:
++            self.decisions += 1
++            self.agent_decisions += r["agent"]
++            self.latency_ms.append(r["latency_ms"])
++            print(f"[DETECT] rnti {r['rnti']} {'AGENT' if r['agent'] else 'other'} score {r['score']:.3f}"
++                  f"{' (low activity)' if r['low'] else ''}, {r['data_kB']:.1f} kB in {r['records']} records, "
++                  f"{r['latency_ms']:.1f} ms", flush=True)
++
++    @override
++    def _control_loop(self):
++        now = time.time()
++        wake = min(self._last_flush + 1, self._next_tick) if self.detector is not None else self._last_flush + 1
++        time.sleep(max(0.0, wake - now))
++        if self.detector is not None and time.time() >= self._next_tick:
++            while self._next_tick <= time.time():   # a tick that took longer than a stride skips the missed ones
++                self._next_tick += self.stride_s
++            self._deploy_tick()
++        if time.time() - self._last_flush >= 1:
++            self._last_flush = time.time()
++            with self._lock:
++                if self._file is not None and not self._file.closed:
++                    self._file.flush()
++                    os.fsync(self._file.fileno())
++            if self.detector is not None:
++                self.detector.flush()
++        if time.time() - self._last_report >= 10:
++            self._last_report = time.time()
++            print(f"[MAC-KPM] {self.stats()}", flush=True)
++
++    @override
++    def _stop(self):
++        with self._lock:
++            if self._file is not None:
++                self._file.close()
++        if self.detector is not None:
++            self.detector.close()
++        dapp_logger.info(f"[MAC-KPM] stopped: {self.stats()}")
++        print(f"[MAC-KPM] {self.stats()} -> {self.csv_path if self._file is not None else self.decisions_path}",
++              flush=True)
+diff --git a/tools/regen_proto.sh b/tools/regen_proto.sh
+index 48af7ac..a9e3486 100755
+--- a/tools/regen_proto.sh
++++ b/tools/regen_proto.sh
+@@ -16,5 +16,6 @@ gen() {
+ 
+ gen "${ROOT}/src/spectrum/defs" e3sm_spectrum.proto e3sm_oai_l1_kpm.proto
+ gen "${ROOT}/src/simple/defs"   e3sm_simple.proto
++gen "${ROOT}/src/mac_kpm/defs"  e3sm_mac_kpm.proto
+ 
+ echo "Done. Review and commit the regenerated *_pb2.py."
