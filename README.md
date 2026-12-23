@@ -57,11 +57,11 @@ Agent traces are generated with this testbed. Human chatbot sessions come from M
 ## Citation
 
 ```bibtex
-@inproceedings{triolo2027agent,
-  title     = {Are You an Agent? {MAC}-Layer Detection of {LLM}-Agent Traffic with {O-RAN} dApps},
-  author    = {Triolo, Valerio and Paolini, Emilio and Valcarenghi, Luca},
-  booktitle = {IEEE International Conference on High Performance Switching and Routing (HPSR)},
-  year      = {2027}
+@misc{triolo2026agent,
+  title  = {Are You an Agent? {MAC}-Layer Detection of {LLM}-Agent Traffic with {O-RAN} dApps},
+  author = {Triolo, Valerio and Paolini, Emilio and Valcarenghi, Luca},
+  year   = {2026},
+  note   = {Preprint}
 }
 ```
 

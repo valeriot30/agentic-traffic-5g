@@ -1,0 +1,59 @@
+[project]
+name = "agent-gaia"
+version = "0.1.0"
+description = "smolagents CodeAgent on the OAI UE, driven by GAIA prompts, for gNB-side traffic capture"
+requires-python = ">=3.10"
+dependencies = [
+    "smolagents[toolkit]",
+    "openai",
+    "httpx",
+    "huggingface_hub",
+    "pyarrow",
+    "pillow",
+    "pymupdf",
+    "python-docx",
+    "openpyxl",
+    "xlrd",
+    "charset-normalizer",
+    "faster-whisper",
+    "pandas>=2.3.3",
+    "numpy>=2.2.6",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.3.0",
+    "jupyterlab>=4.6.4",
+    "matplotlib>=3.10.9",
+    "nbconvert>=7.17.2",
+    "nbformat>=5.11.1",
+    "nest-asyncio>=1.6.0",
+    "pandas>=2.3.3",
+    "pyarrow>=25.0.1",
+    "pyshark>=0.6",
+    "scikit-learn>=1.7.2",
+    "torch>=2.14.1",
+    "transformers>=4.46",
+    "xgboost>=3.2.0",
+]
+
+# torch only for the CNN in train_classifier.ipynb. Linux (the server, Tesla P100 = Pascal sm_60): the
+# CUDA 12.6 build, the last one with Pascal (cu128+ and cu13x wheels start at Volta/Turing); elsewhere CPU
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu126", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
