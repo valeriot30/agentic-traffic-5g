@@ -15,7 +15,9 @@ It is telemetry-only (telemetry ID 1, no control identifiers). The wire encoding
 
 ## Data path
 
-soon..
+<p align="center">
+  <img src="../../../../../../docs/sm_design.png" alt="MAC-KPM data path: UL and DL taps write per-PDU records into a ring buffer, read by the E3 SM and streamed to the dApp" width="520">
+</p>
 
 ## Record fields (`MACKPM-PduRecord`)
 
